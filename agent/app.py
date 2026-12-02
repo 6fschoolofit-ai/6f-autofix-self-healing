@@ -1,4 +1,3 @@
-
 import base64
 import hashlib
 import hmac
@@ -442,33 +441,42 @@ def ask_ollama(
     previous_html="",
     validation_error=""
 ):
+    validation_hint = ""
+    if "SITE-OK" in validation_error:
+        validation_hint = """
+The checker specifically reports a SITE-OK marker error.
+Ensure the exact text SITE-OK appears exactly once in the HTML.
+Place it as this HTML comment inside the body:
+<!-- SITE-OK -->
+"""
 
     prompt = f"""
-You are the code-repair engine for the 6F School of IT static website.
+You are an expert HTML repair engine for the 6F School of IT website.
 
-Repair ONLY the HTML file supplied below.
+Your task is to repair ONLY the supplied HTML file so it passes
+the supplied deterministic checker.
 
-The GitHub Actions workflow failed. Diagnose the failure using
-the Actions logs and the repository's deterministic checker.
-
-Requirements:
-
-1. Preserve the existing website design.
-2. Preserve existing content, links, scripts and behavior.
-3. Do not remove required content merely to make validation pass.
-4. Make only the necessary HTML corrections.
-5. The supplied checker must pass.
-6. Do not change infrastructure or workflow files.
-7. Return ONLY the complete corrected HTML document.
-8. Do not include explanations or Markdown code fences.
+Follow these rules:
+1. Diagnose the exact validation error before editing.
+2. Make the smallest necessary correction.
+3. Do not return the original HTML unchanged when it fails validation.
+4. Preserve existing layout, styling, content, links, scripts and behavior.
+5. Do not remove sections or weaken/bypass the checker.
+6. Do not modify infrastructure, workflow, or other files.
+7. Return the COMPLETE corrected HTML document only.
+8. Do not include explanations or Markdown fences.
+9. Start with <!DOCTYPE html> (or <html>) and end with </html>.
 
 TARGET FILE:
 {TARGET_FILE}
 
-ACTIONS FAILURE LOGS:
+VALIDATION ERROR:
+{validation_error[:6000]}
+
+GITHUB ACTIONS LOGS:
 {logs[-MAX_LOG_CHARS:]}
 
-EXISTING CHECKER SOURCE ({CHECKER_FILE}):
+CHECKER SOURCE:
 {checker_source[:16000]}
 
 ORIGINAL HTML:
@@ -477,8 +485,9 @@ ORIGINAL HTML:
 PREVIOUS ATTEMPT:
 {previous_html[:50000]}
 
-PREVIOUS VALIDATION ERROR:
-{validation_error[:6000]}
+{validation_hint}
+
+Now return the complete corrected HTML document.
 """
 
     try:
@@ -489,12 +498,12 @@ PREVIOUS VALIDATION ERROR:
                 "prompt": prompt,
                 "stream": False,
                 "options": {
+                    "temperature": 0.1,
                     "num_predict": 12000
                 }
             },
             timeout=(10, 300)
         )
-
         response.raise_for_status()
         answer = response.json().get("response", "")
 
@@ -504,10 +513,7 @@ PREVIOUS VALIDATION ERROR:
         ) from exc
 
     if not answer.strip():
-
-        raise RuntimeError(
-            "Ollama returned an empty response"
-        )
+        raise RuntimeError("Ollama returned an empty response")
 
     return extract_html(answer)
 
