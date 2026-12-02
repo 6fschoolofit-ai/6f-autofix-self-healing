@@ -18,7 +18,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-import boto3
 import requests
 
 from flask import Flask, jsonify, request
@@ -98,14 +97,14 @@ CHECK_COMMAND = os.getenv(
     "python check-html.py frontend/index.html"
 )
 
-AWS_REGION = os.getenv(
-    "AWS_REGION",
-    "ap-south-1"
-)
+OLLAMA_URL = os.getenv(
+    "OLLAMA_URL",
+    "http://ollama:11434"
+).rstrip("/")
 
-BEDROCK_MODEL_ID = os.getenv(
-    "BEDROCK_MODEL_ID",
-    "openai.gpt-oss-120b-1:0"
+OLLAMA_MODEL = os.getenv(
+    "OLLAMA_MODEL",
+    "qwen2.5-coder:0.5b"
 )
 
 MAX_LOG_CHARS = int(
@@ -377,7 +376,7 @@ def run_checker(html_text, checker_bytes):
 
 
 # --------------------------------------------------
-# BEDROCK RESPONSE PROCESSING
+# OLLAMA RESPONSE PROCESSING
 # --------------------------------------------------
 
 def extract_html(text):
@@ -426,17 +425,17 @@ def extract_html(text):
     ):
 
         raise RuntimeError(
-            "Bedrock response did not contain a complete HTML document"
+            "Ollama response did not contain a complete HTML document"
         )
 
     return text.rstrip() + "\n"
 
 
 # --------------------------------------------------
-# AMAZON BEDROCK AI REPAIR
+# OLLAMA AI REPAIR
 # --------------------------------------------------
 
-def ask_bedrock(
+def ask_ollama(
     original_html,
     checker_source,
     logs,
@@ -482,43 +481,32 @@ PREVIOUS VALIDATION ERROR:
 {validation_error[:6000]}
 """
 
-    client = boto3.client(
-        "bedrock-runtime",
-        region_name=AWS_REGION
-    )
+    try:
+        response = requests.post(
+            f"{OLLAMA_URL}/api/generate",
+            json={
+                "model": OLLAMA_MODEL,
+                "prompt": prompt,
+                "stream": False,
+                "options": {
+                    "num_predict": 12000
+                }
+            },
+            timeout=(10, 300)
+        )
 
-    response = client.converse(
-        modelId=BEDROCK_MODEL_ID,
-        messages=[
-            {
-                "role": "user",
-                "content": [
-                    {"text": prompt}
-                ]
-            }
-        ],
-        inferenceConfig={
-            "maxTokens": 12000
-        }
-    )
+        response.raise_for_status()
+        answer = response.json().get("response", "")
 
-    parts = (
-        response
-        .get("output", {})
-        .get("message", {})
-        .get("content", [])
-    )
-
-    answer = "\n".join(
-        part.get("text", "")
-        for part in parts
-        if part.get("text")
-    )
+    except requests.RequestException as exc:
+        raise RuntimeError(
+            f"Ollama API request failed: {exc}"
+        ) from exc
 
     if not answer.strip():
 
         raise RuntimeError(
-            "Bedrock returned an empty response"
+            "Ollama returned an empty response"
         )
 
     return extract_html(answer)
@@ -680,10 +668,10 @@ def process_run(run_id, run_data, run_url):
         update_job(
             run_id,
             "repairing",
-            f"Bedrock repair attempt {attempt} of 2"
+            f"Ollama repair attempt {attempt} of 2"
         )
 
-        candidate = ask_bedrock(
+        candidate = ask_ollama(
             original_html,
             checker_source,
             logs,
@@ -1093,6 +1081,6 @@ if ROLE == "agent":
         "6F AutoFix Agent started. Repository=%s Target=%s Model=%s",
         GITHUB_REPOSITORY,
         TARGET_FILE,
-        BEDROCK_MODEL_ID
+        OLLAMA_MODEL
     )
 
